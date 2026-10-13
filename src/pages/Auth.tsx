@@ -2,22 +2,34 @@ import { useState, FormEvent } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Mail, Lock, User, HandMetal } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
+import { loginUser, registerUser } from '../services/api';
 
 export default function Auth() {
-  const [isLogin, setIsLogin] = useState(false);
+  const [isLogin, setIsLogin] = useState(true);
   const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const navigate = useNavigate();
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    // Simulate auth logic
-    localStorage.setItem('user_name', name || (isLogin ? 'Usuário' : 'Novo Usuário'));
-    localStorage.setItem('is_logged_in', 'true');
-    
-    // Trigger storage event for Navbar to update
-    window.dispatchEvent(new Event('storage'));
-    
-    navigate('/dashboard');
+    setError(null);
+    setIsSubmitting(true);
+
+    try {
+      if (!isLogin) await registerUser(name, email, password);
+      const user = await loginUser(name, password);
+      localStorage.setItem('user_name', user.username);
+      localStorage.setItem('is_logged_in', 'true');
+      window.dispatchEvent(new Event('storage'));
+      navigate('/dashboard');
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Não foi possível acessar sua conta.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -44,9 +56,29 @@ export default function Auth() {
 
         <form className="space-y-4" onSubmit={handleSubmit}>
           <AnimatePresence mode="wait">
-            {!isLogin && (
+            {isLogin ? (
               <motion.div
-                key="name"
+                key="login-username"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                className="relative"
+              >
+                <User className="absolute left-4 top-3.5 text-slate-400 dark:text-slate-500" size={20} />
+                <input
+                  type="text"
+                  required
+                  minLength={5}
+                  maxLength={50}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Nome de usuário"
+                  className="w-full pl-12 pr-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all text-slate-900 dark:text-white"
+                />
+              </motion.div>
+            ) : (
+              <motion.div
+                key="register-fields"
                 initial={{ opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: 'auto' }}
                 exit={{ opacity: 0, height: 0 }}
@@ -57,9 +89,24 @@ export default function Auth() {
                   <input
                     type="text"
                     required
+                    minLength={5}
+                    maxLength={50}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Nome completo"
+                    className="w-full pl-12 pr-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div className="relative">
+                  <Mail className="absolute left-4 top-3.5 text-slate-400 dark:text-slate-500" size={20} />
+                  <input
+                    type="email"
+                    required
+                    minLength={12}
+                    maxLength={150}
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="Seu e-mail"
                     className="w-full pl-12 pr-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all text-slate-900 dark:text-white"
                   />
                 </div>
@@ -68,30 +115,27 @@ export default function Auth() {
           </AnimatePresence>
 
           <div className="relative">
-            <Mail className="absolute left-4 top-3.5 text-slate-400 dark:text-slate-500" size={20} />
-            <input
-              type="email"
-              required
-              placeholder="Seu e-mail"
-              className="w-full pl-12 pr-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all text-slate-900 dark:text-white"
-            />
-          </div>
-
-          <div className="relative">
             <Lock className="absolute left-4 top-3.5 text-slate-400 dark:text-slate-500" size={20} />
             <input
               type="password"
               required
+              minLength={8}
+              maxLength={40}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
               placeholder="Senha"
               className="w-full pl-12 pr-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all text-slate-900 dark:text-white"
             />
           </div>
 
-          <button 
+          {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+
+          <button
             type="submit"
+            disabled={isSubmitting}
             className="w-full bg-blue-600 text-white py-3 rounded-xl font-bold hover:bg-blue-700 transition-all shadow-lg dark:shadow-blue-900/40 mt-4"
           >
-            {isLogin ? 'Entrar' : 'Criar Conta'}
+            {isSubmitting ? 'Aguarde...' : isLogin ? 'Entrar' : 'Criar Conta'}
           </button>
         </form>
 
@@ -99,7 +143,10 @@ export default function Auth() {
           <p className="text-slate-600 dark:text-slate-400">
             {isLogin ? 'Ainda não tem conta?' : 'Já possui uma conta?'}
             <button
-              onClick={() => setIsLogin(!isLogin)}
+              onClick={() => {
+                setError(null);
+                setIsLogin(!isLogin);
+              }}
               className="ml-2 text-blue-600 dark:text-blue-500 font-bold hover:underline"
             >
               {isLogin ? 'Cadastre-se' : 'Faça login'}

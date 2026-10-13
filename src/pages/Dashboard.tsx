@@ -1,6 +1,7 @@
 import { useState, useRef, ChangeEvent, useEffect, FormEvent } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useSearchParams } from 'react-router-dom';
+import { downloadLibrasVideo, generateLibrasVideo, getLibrasVideoStatus, uploadVideo } from '../services/api';
 import { 
   Video, 
   Star, 
@@ -8,6 +9,7 @@ import {
   History, 
   Search, 
   Plus, 
+  Download,
   FileVideo, 
   Loader2, 
   CheckCircle2,
@@ -22,6 +24,7 @@ import {
 } from 'lucide-react';
 
 type Tab = 'videos' | 'favorites' | 'upload' | 'profile';
+const MAX_VIDEO_SIZE_BYTES = 200 * 1024 * 1024;
 
 export default function Dashboard() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -29,9 +32,12 @@ export default function Dashboard() {
   const setActiveTab = (tab: Tab) => setSearchParams({ tab });
 
   const [isUploading, setIsUploading] = useState(false);
+  const [isGeneratingLibras, setIsGeneratingLibras] = useState(false);
   const [videoPreview, setVideoPreview] = useState<string | null>(null);
-  const [isGenerating, setIsGenerating] = useState(false);
+  const [librasVideoUrl, setLibrasVideoUrl] = useState<string | null>(null);
   const [transcription, setTranscription] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [librasError, setLibrasError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [userName, setUserName] = useState(() => localStorage.getItem('user_name') || 'Lucas Soares');
@@ -44,6 +50,11 @@ export default function Dashboard() {
   useEffect(() => {
     setTempName(userName);
   }, [userName]);
+
+  useEffect(() => () => {
+    if (videoPreview) URL.revokeObjectURL(videoPreview);
+    if (librasVideoUrl) URL.revokeObjectURL(librasVideoUrl);
+  }, [videoPreview, librasVideoUrl]);
 
   const handleUpdateName = (e: FormEvent) => {
     e.preventDefault();
@@ -61,25 +72,59 @@ export default function Dashboard() {
     });
   };
 
-  const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const url = URL.createObjectURL(file);
-      setVideoPreview(url);
-      startSimulation();
-    }
-  };
+    if (!file) return;
 
-  const startSimulation = () => {
-    setIsGenerating(true);
+    if (file.size > MAX_VIDEO_SIZE_BYTES) {
+      setUploadError('O vídeo deve ter no máximo 200 MB.');
+      e.target.value = '';
+      return;
+    }
+
+    setVideoPreview(URL.createObjectURL(file));
+    setIsUploading(true);
     setTranscription(null);
-    
-    setTimeout(() => {
-      setIsGenerating(false);
-      setTranscription(
-        "Olá! Esta é uma simulação da transcrição do vídeo. No projeto final, este texto servirá de base para a sinalização do nosso Avatar 3D em Libras."
-      );
-    }, 3000);
+    setLibrasVideoUrl(null);
+    setUploadError(null);
+    setLibrasError(null);
+
+    let transcriptionId: number;
+    try {
+      const result = await uploadVideo(file);
+      setTranscription(result.transcriptionText);
+      transcriptionId = result.transcriptionId;
+    } catch (requestError) {
+      setUploadError(requestError instanceof Error ? requestError.message : 'Não foi possível processar o áudio.');
+      setIsUploading(false);
+      return;
+    }
+
+    setIsUploading(false);
+    setIsGeneratingLibras(true);
+    try {
+      const job = await generateLibrasVideo(transcriptionId);
+      const deadline = Date.now() + 10 * 60 * 1000;
+
+      while (Date.now() < deadline) {
+        const result = await getLibrasVideoStatus(job.videoId);
+        const status = result.status.toLocaleLowerCase();
+        if (status === 'gerado' || status === 'misturado') {
+          const video = await downloadLibrasVideo(job.videoId);
+          setLibrasVideoUrl(URL.createObjectURL(video));
+          return;
+        }
+        if (status === 'falhou' || status === 'expirado') {
+          throw new Error(`A geração do vídeo falhou (${result.status}).`);
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 2500));
+      }
+      throw new Error('A geração do vídeo excedeu o tempo limite.');
+    } catch (requestError) {
+      setLibrasError(requestError instanceof Error ? requestError.message : 'Não foi possível gerar o vídeo em Libras.');
+    } finally {
+      setIsGeneratingLibras(false);
+    }
   };
 
   const renderContent = () => {
@@ -202,14 +247,14 @@ export default function Dashboard() {
                   <Upload size={32} />
                 </div>
                 <div className="text-center">
-                  <p className="text-lg font-bold text-slate-900 dark:text-white">Clique ou arraste um vídeo</p>
-                  <p className="text-slate-500 dark:text-slate-400 text-sm">Suporta MP4, MOV até 200MB</p>
+                  <p className="text-lg font-bold text-slate-900 dark:text-white">Selecione um vídeo</p>
+                  <p className="text-slate-500 dark:text-slate-400 text-sm">Até 200 MB. O áudio será extraído para transcrição</p>
                 </div>
                 <input 
                   type="file" 
                   hidden 
                   ref={fileInputRef} 
-                  accept="video/*" 
+                  accept="video/*"
                   onChange={handleFileUpload}
                 />
               </div>
@@ -220,15 +265,19 @@ export default function Dashboard() {
                 className="space-y-6"
               >
                 <div className="aspect-video bg-black rounded-2xl overflow-hidden shadow-2xl relative border border-slate-200 dark:border-slate-800">
-                  <video src={videoPreview} controls className="w-full h-full" />
+                  <video src={videoPreview} controls className="h-full w-full object-contain" />
                 </div>
 
                 <div className="flex justify-center">
-                  <button 
+                  <button
+                    disabled={isUploading || isGeneratingLibras}
                     onClick={() => {
                         setVideoPreview(null);
+                      setLibrasVideoUrl(null);
                         setTranscription(null);
-                        setIsGenerating(false);
+                        setUploadError(null);
+                      setLibrasError(null);
+                        if (fileInputRef.current) fileInputRef.current.value = '';
                     }}
                     className="text-slate-500 hover:text-red-500 dark:hover:text-red-400 font-medium text-sm transition-colors"
                   >
@@ -236,12 +285,14 @@ export default function Dashboard() {
                   </button>
                 </div>
 
-                {isGenerating && (
+                {isUploading && (
                   <div className="bg-blue-50 dark:bg-blue-900/20 border border-blue-100 dark:border-blue-900/40 rounded-2xl p-8 flex flex-col items-center gap-4">
                     <Loader2 className="animate-spin text-blue-600 dark:text-blue-400" size={32} />
-                    <p className="text-blue-600 dark:text-blue-400 font-bold uppercase tracking-widest text-sm">Gerando tradução...</p>
+                    <p className="text-blue-600 dark:text-blue-400 font-bold uppercase tracking-widest text-sm">Extraindo áudio e transcrevendo...</p>
                   </div>
                 )}
+
+                {uploadError && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">{uploadError}</p>}
 
                 {transcription && (
                   <motion.div 
@@ -253,7 +304,7 @@ export default function Dashboard() {
                     <div className="flex items-center justify-between mb-4">
                       <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400 font-bold text-sm uppercase tracking-wider">
                         <History size={16} />
-                        Transcrição Gerada
+                        Transcrição completa
                       </div>
                       <button 
                         onClick={() => toggleFavorite(0)} // Using ID 0 for the one being generated
@@ -266,12 +317,30 @@ export default function Dashboard() {
                         <Star size={18} fill={favorites.includes(0) ? 'currentColor' : 'none'} />
                       </button>
                     </div>
-                    <p className="text-lg text-slate-700 dark:text-slate-200 leading-relaxed italic">
-                      "{transcription}"
-                    </p>
-                    <div className="mt-8 pt-6 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-4">
-                        <button className="px-6 py-2 border border-slate-200 dark:border-slate-800 rounded-lg font-bold text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">Editar Texto</button>
-                        <button className="px-6 py-2 bg-blue-600 text-white rounded-lg font-bold text-sm hover:bg-blue-700 transform hover:scale-105 transition-all shadow-lg dark:shadow-blue-900/20">Sincronizar Avatar 3D</button>
+                    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                      <section aria-labelledby="transcription-heading" className="min-w-0">
+                        <h3 id="transcription-heading" className="mb-3 font-bold text-slate-900 dark:text-white">Texto transcrito</h3>
+                        <p className="max-h-80 overflow-y-auto whitespace-pre-wrap break-words rounded-xl bg-slate-50 p-4 text-base leading-relaxed text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                          {transcription}
+                        </p>
+                      </section>
+                      <section aria-labelledby="libras-heading" className="flex min-h-48 flex-col items-start justify-between gap-5 rounded-xl border border-slate-200 bg-slate-50 p-5 dark:border-slate-700 dark:bg-slate-800/60">
+                        <div>
+                          <h3 id="libras-heading" className="mb-2 font-bold text-slate-900 dark:text-white">Tradução em Libras</h3>
+                          <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">Vídeo gerado localmente a partir da transcrição.</p>
+                        </div>
+                        {librasError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{librasError}</p>}
+                        {isGeneratingLibras && <div className="flex items-center gap-2 text-sm font-semibold text-blue-600 dark:text-blue-400"><Loader2 className="animate-spin" size={18} />Gerando vídeo no servidor...</div>}
+                        {librasVideoUrl && (
+                          <div className="w-full space-y-3">
+                            <video src={librasVideoUrl} controls playsInline className="aspect-video w-full rounded-lg bg-black object-contain" />
+                            <a href={librasVideoUrl} download="traducao-em-libras.mp4" className="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700 hover:bg-white dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-700">
+                              <Download size={18} />
+                              Baixar vídeo MP4
+                            </a>
+                          </div>
+                        )}
+                      </section>
                     </div>
                   </motion.div>
                 )}

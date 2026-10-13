@@ -3,6 +3,7 @@ import { Menu, X, HandMetal, LogOut } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import ThemeToggle from './ThemeToggle';
+import { logoutUser } from '../../services/api';
 
 export default function Navbar() {
   const [isOpen, setIsOpen] = useState(false);
@@ -21,6 +22,7 @@ export default function Navbar() {
   }, []);
 
   const handleLogout = () => {
+    logoutUser();
     localStorage.removeItem('user_name');
     localStorage.removeItem('is_logged_in');
     setUser(null);

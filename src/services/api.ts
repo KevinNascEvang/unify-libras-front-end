@@ -34,8 +34,17 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
   const response = await fetch(`${API_BASE_URL}${path}`, { ...options, headers });
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as { message?: string; detail?: string } | null;
-    throw new Error(body?.message || body?.detail || `Erro na API (${response.status}).`);
+    const body = await response.json().catch(() => null) as {
+      message?: string;
+      detail?: string;
+      errors?: { field?: string; message?: string }[];
+    } | null;
+    const validationErrors = body?.errors
+      ?.map((error) => error.message && `${error.field ? `${error.field}: ` : ''}${error.message}`)
+      .filter((message): message is string => Boolean(message));
+    throw new Error(
+      validationErrors?.join(' ') || body?.message || body?.detail || `Erro na API (${response.status}).`,
+    );
   }
 
   if (response.status === 201 || response.status === 204) return undefined as T;

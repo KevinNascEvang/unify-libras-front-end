@@ -93,7 +93,7 @@ export default function Auth() {
                     maxLength={50}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="Nome completo"
+                    placeholder="Nome de usuário"
                     className="w-full pl-12 pr-4 py-3 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all text-slate-900 dark:text-white"
                   />
                 </div>
@@ -102,7 +102,6 @@ export default function Auth() {
                   <input
                     type="email"
                     required
-                    minLength={12}
                     maxLength={150}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}

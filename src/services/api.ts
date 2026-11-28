@@ -22,6 +22,14 @@ export type LibrasVideoStatus = {
   status: string;
 };
 
+export type LibrasVideoRecord = {
+  videoId: string;
+  status: string;
+  sourceFileName: string;
+  transcriptionText: string;
+  createdAt: string;
+};
+
 function basicAuthorization(username: string, password: string) {
   const bytes = new TextEncoder().encode(`${username}:${password}`);
   const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join('');
@@ -69,6 +77,34 @@ export async function loginUser(username: string, password: string) {
   return user;
 }
 
+export function getCurrentUser() {
+  const authorization = sessionStorage.getItem(AUTHORIZATION_KEY);
+  if (!authorization) throw new Error('Sua sessão expirou. Entre novamente.');
+
+  return request<ApiUser>('/api/v1/users/me', {
+    headers: { Authorization: authorization },
+  });
+}
+
+export async function updateCurrentUser(email?: string, newPassword?: string) {
+  const authorization = sessionStorage.getItem(AUTHORIZATION_KEY);
+  if (!authorization) throw new Error('Sua sessão expirou. Entre novamente.');
+
+  const user = await request<ApiUser>('/api/v1/users/me', {
+    method: 'PATCH',
+    headers: {
+      Authorization: authorization,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ email, newPassword }),
+  });
+
+  if (newPassword) {
+    sessionStorage.setItem(AUTHORIZATION_KEY, basicAuthorization(user.username, newPassword));
+  }
+  return user;
+}
+
 export function logoutUser() {
   sessionStorage.removeItem(AUTHORIZATION_KEY);
 }
@@ -95,6 +131,15 @@ export function generateLibrasVideo(transcriptionId: number) {
 
   return request<LibrasVideoJob>(`/api/v1/libras-videos?transcriptionId=${transcriptionId}`, {
     method: 'POST',
+    headers: { Authorization: authorization },
+  });
+}
+
+export function listLibrasVideos() {
+  const authorization = sessionStorage.getItem(AUTHORIZATION_KEY);
+  if (!authorization) throw new Error('Sua sessão expirou. Entre novamente.');
+
+  return request<LibrasVideoRecord[]>('/api/v1/libras-videos', {
     headers: { Authorization: authorization },
   });
 }

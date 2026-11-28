@@ -22,6 +22,7 @@ export default function Auth() {
       if (!isLogin) await registerUser(name, email, password);
       const user = await loginUser(name, password);
       localStorage.setItem('user_name', user.username);
+      localStorage.setItem('user_email', user.email);
       localStorage.setItem('is_logged_in', 'true');
       window.dispatchEvent(new Event('storage'));
       navigate('/dashboard');

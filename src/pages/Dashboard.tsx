@@ -1,9 +1,17 @@
 import { useState, useRef, ChangeEvent, useEffect, FormEvent } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useSearchParams } from 'react-router-dom';
-import { downloadLibrasVideo, generateLibrasVideo, getLibrasVideoStatus, uploadVideo } from '../services/api';
+import {
+  downloadLibrasVideo,
+  generateLibrasVideo,
+  getCurrentUser,
+  getLibrasVideoStatus,
+  listLibrasVideos,
+  LibrasVideoRecord,
+  updateCurrentUser,
+  uploadVideo,
+} from '../services/api';
 import { 
-  Video, 
   Star, 
   Upload, 
   History, 
@@ -12,8 +20,6 @@ import {
   Download,
   FileVideo, 
   Loader2, 
-  CheckCircle2,
-  Play,
   Settings,
   CreditCard,
   Bell,
@@ -25,6 +31,26 @@ import {
 
 type Tab = 'videos' | 'favorites' | 'upload' | 'profile';
 const MAX_VIDEO_SIZE_BYTES = 200 * 1024 * 1024;
+
+function normalizeVideoStatus(status: string) {
+  return status.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+}
+
+function isVideoReady(status: string) {
+  return ['gerado', 'misturado', 'generated', 'mixed', 'completed', 'complete', 'done']
+    .includes(normalizeVideoStatus(status));
+}
+
+function isVideoFailed(status: string) {
+  return ['falhou', 'failed', 'expirado', 'expired', 'error']
+    .includes(normalizeVideoStatus(status));
+}
+
+function videoStatusLabel(status: string) {
+  if (isVideoReady(status)) return 'Concluído';
+  if (isVideoFailed(status)) return 'Falhou';
+  return 'Em processamento';
+}
 
 export default function Dashboard() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -40,8 +66,19 @@ export default function Dashboard() {
   const [librasError, setLibrasError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [userName, setUserName] = useState(() => localStorage.getItem('user_name') || 'Lucas Soares');
+  const [librasVideos, setLibrasVideos] = useState<LibrasVideoRecord[]>([]);
+  const [isLoadingVideoHistory, setIsLoadingVideoHistory] = useState(true);
+  const [videoHistoryError, setVideoHistoryError] = useState<string | null>(null);
+  const [downloadingVideoId, setDownloadingVideoId] = useState<string | null>(null);
+  const [userName, setUserName] = useState(() => localStorage.getItem('user_name') || 'Usuário');
   const [tempName, setTempName] = useState(userName);
+  const [userEmail, setUserEmail] = useState(() => localStorage.getItem('user_email') || '');
+  const [tempEmail, setTempEmail] = useState(userEmail);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [profileMessage, setProfileMessage] = useState<string | null>(null);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [favorites, setFavorites] = useState<number[]>(() => {
     const saved = localStorage.getItem('favorites');
     return saved ? JSON.parse(saved) : [];
@@ -51,17 +88,140 @@ export default function Dashboard() {
     setTempName(userName);
   }, [userName]);
 
+  useEffect(() => {
+    setTempEmail(userEmail);
+  }, [userEmail]);
+
+  useEffect(() => {
+    let active = true;
+
+    void (async () => {
+      try {
+        const videos = await listLibrasVideos();
+        if (active) setLibrasVideos(videos);
+      } catch (requestError) {
+        if (active) {
+          setVideoHistoryError(
+            requestError instanceof Error ? requestError.message : 'Não foi possível carregar seus vídeos.',
+          );
+        }
+      } finally {
+        if (active) setIsLoadingVideoHistory(false);
+      }
+    })();
+
+    void getCurrentUser()
+      .then((user) => {
+        if (!active) return;
+        setUserEmail(user.email);
+        localStorage.setItem('user_email', user.email);
+      })
+      .catch((requestError: unknown) => {
+        if (active) {
+          setProfileError(
+            requestError instanceof Error ? requestError.message : 'Não foi possível carregar seu perfil.',
+          );
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const pendingVideoIds = librasVideos
+    .filter((video) => !isVideoReady(video.status) && !isVideoFailed(video.status))
+    .map((video) => video.videoId)
+    .join('|');
+
+  useEffect(() => {
+    if (!pendingVideoIds) return;
+    const videoIds = pendingVideoIds.split('|');
+
+    const pollStatuses = async () => {
+      try {
+        const statuses = await Promise.all(
+          videoIds.map(async (videoId) => ({
+            videoId,
+            status: (await getLibrasVideoStatus(videoId)).status,
+          })),
+        );
+        setLibrasVideos((current) => current.map((video) => {
+          const updated = statuses.find((item) => item.videoId === video.videoId);
+          return updated ? { ...video, status: updated.status } : video;
+        }));
+      } catch (requestError) {
+        setVideoHistoryError(
+          requestError instanceof Error ? requestError.message : 'Não foi possível atualizar o status dos vídeos.',
+        );
+      }
+    };
+
+    const intervalId = window.setInterval(() => void pollStatuses(), 2500);
+    return () => window.clearInterval(intervalId);
+  }, [pendingVideoIds]);
+
   useEffect(() => () => {
     if (videoPreview) URL.revokeObjectURL(videoPreview);
     if (librasVideoUrl) URL.revokeObjectURL(librasVideoUrl);
   }, [videoPreview, librasVideoUrl]);
 
-  const handleUpdateName = (e: FormEvent) => {
+  const handleUpdateProfile = async (e: FormEvent) => {
     e.preventDefault();
-    localStorage.setItem('user_name', tempName);
-    setUserName(tempName);
-    window.dispatchEvent(new Event('storage'));
-    alert('Perfil atualizado com sucesso!');
+    setProfileError(null);
+    setProfileMessage(null);
+
+    const trimmedEmail = tempEmail.trim();
+    const trimmedName = tempName.trim();
+    const password = newPassword.trim();
+    if (password && password !== confirmPassword) {
+      setProfileError('A confirmação da senha não corresponde.');
+      return;
+    }
+
+    setIsSavingProfile(true);
+    try {
+      if (trimmedEmail !== userEmail || password) {
+        const updatedUser = await updateCurrentUser(
+          trimmedEmail !== userEmail ? trimmedEmail : undefined,
+          password || undefined,
+        );
+        setUserEmail(updatedUser.email);
+        localStorage.setItem('user_email', updatedUser.email);
+      }
+      if (trimmedName) {
+        localStorage.setItem('user_name', trimmedName);
+        setUserName(trimmedName);
+        window.dispatchEvent(new Event('storage'));
+      }
+      setNewPassword('');
+      setConfirmPassword('');
+      setProfileMessage('Perfil atualizado com sucesso.');
+    } catch (requestError) {
+      setProfileError(requestError instanceof Error ? requestError.message : 'Não foi possível atualizar o perfil.');
+    } finally {
+      setIsSavingProfile(false);
+    }
+  };
+
+  const handleDownloadVideo = async (video: LibrasVideoRecord) => {
+    setVideoHistoryError(null);
+    setDownloadingVideoId(video.videoId);
+    try {
+      const blob = await downloadLibrasVideo(video.videoId);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `traducao-${video.videoId}.mp4`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (requestError) {
+      setVideoHistoryError(
+        requestError instanceof Error ? requestError.message : 'Não foi possível baixar o vídeo.',
+      );
+    } finally {
+      setDownloadingVideoId(null);
+    }
   };
 
   const toggleFavorite = (id: number) => {
@@ -104,17 +264,24 @@ export default function Dashboard() {
     setIsGeneratingLibras(true);
     try {
       const job = await generateLibrasVideo(transcriptionId);
+      setLibrasVideos((current) => [
+        job,
+        ...current.filter((video) => video.videoId !== job.videoId),
+      ]);
       const deadline = Date.now() + 10 * 60 * 1000;
 
       while (Date.now() < deadline) {
         const result = await getLibrasVideoStatus(job.videoId);
-        const status = result.status.toLocaleLowerCase();
-        if (status === 'gerado' || status === 'misturado') {
+        const status = result.status;
+        setLibrasVideos((current) => current.map((video) =>
+          video.videoId === job.videoId ? { ...video, status } : video,
+        ));
+        if (isVideoReady(status)) {
           const video = await downloadLibrasVideo(job.videoId);
           setLibrasVideoUrl(URL.createObjectURL(video));
           return;
         }
-        if (status === 'falhou' || status === 'expirado') {
+        if (isVideoFailed(status)) {
           throw new Error(`A geração do vídeo falhou (${result.status}).`);
         }
         await new Promise((resolve) => window.setTimeout(resolve, 2500));
@@ -144,39 +311,51 @@ export default function Dashboard() {
               </div>
             </div>
             
+            {videoHistoryError && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">{videoHistoryError}</p>}
+            {isLoadingVideoHistory && <p className="text-sm text-slate-500 dark:text-slate-400">Carregando seu histórico...</p>}
+            {!isLoadingVideoHistory && librasVideos.length === 0 && (
+              <p className="rounded-xl border border-slate-200 p-6 text-center text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                Você ainda não tem vídeos traduzidos.
+              </p>
+            )}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {[1, 2, 3].map((i) => (
-                <div key={i} className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden group shadow-md dark:shadow-lg dark:shadow-black/20 transition-all">
-                  <div className="aspect-video bg-slate-100 dark:bg-slate-800 relative overflow-hidden">
-                    <img 
-                      src={`https://images.unsplash.com/photo-1516245834210-c4c142787335?w=400&h=225&fit=crop`} 
-                      alt="Thumbnail" 
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 opacity-90 dark:opacity-80"
-                    />
-                    <div className="absolute inset-0 bg-black/20 dark:bg-black/40 group-hover:bg-black/40 dark:group-hover:bg-black/60 transition-colors flex items-center justify-center opacity-0 group-hover:opacity-100">
-                      <Play className="text-white fill-white" size={48} />
-                    </div>
-                    <button 
-                      onClick={() => toggleFavorite(i)}
-                      className={`absolute top-3 right-3 p-2 rounded-full backdrop-blur-md transition-all z-10 ${
-                        favorites.includes(i) 
-                        ? 'bg-yellow-500 text-white' 
-                        : 'bg-white/20 text-white hover:bg-white/40'
-                      }`}
+              {librasVideos.map((video) => (
+                <div key={video.videoId} className="flex flex-col rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+                  <div className="mb-4 flex items-start justify-between gap-3">
+                    <FileVideo className="shrink-0 text-blue-600 dark:text-blue-400" size={28} />
+                    <span className={`rounded-full px-3 py-1 text-xs font-bold ${
+                      isVideoReady(video.status)
+                        ? 'bg-green-50 text-green-700 dark:bg-green-900/30 dark:text-green-300'
+                        : isVideoFailed(video.status)
+                          ? 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300'
+                          : 'bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300'
+                    }`}>
+                      {videoStatusLabel(video.status)}
+                    </span>
+                  </div>
+                  <h3 className="mb-1 truncate font-bold text-slate-900 dark:text-white" title={video.sourceFileName}>
+                    {video.sourceFileName || 'Vídeo traduzido'}
+                  </h3>
+                  <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
+                    {new Date(video.createdAt).toLocaleString('pt-BR')}
+                  </p>
+                  <p className="mb-5 line-clamp-3 flex-1 whitespace-pre-wrap text-sm text-slate-600 dark:text-slate-300">
+                    {video.transcriptionText}
+                  </p>
+                  {isVideoReady(video.status) && (
+                    <button
+                      type="button"
+                      disabled={downloadingVideoId === video.videoId}
+                      onClick={() => void handleDownloadVideo(video)}
+                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-700 disabled:cursor-wait disabled:opacity-60"
                     >
-                      <Star size={18} fill={favorites.includes(i) ? 'currentColor' : 'none'} />
+                      <Download size={18} />
+                      {downloadingVideoId === video.videoId ? 'Baixando...' : 'Baixar MP4'}
                     </button>
-                  </div>
-                  <div className="p-4">
-                    <h4 className="font-bold mb-1 text-slate-900 dark:text-white">Aula de Introdução {i}</h4>
-                    <p className="text-sm text-slate-500 dark:text-slate-400 mb-4">Processado em 12/05/2026</p>
-                    <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-green-600 dark:text-green-400">
-                      <span className="flex items-center gap-1">
-                        <CheckCircle2 size={14} /> Concluído
-                      </span>
-                      <button className="text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors">Ver Tradução</button>
-                    </div>
-                  </div>
+                  )}
+                  {isVideoFailed(video.status) && (
+                    <p className="text-sm text-red-600 dark:text-red-400">A geração deste vídeo não foi concluída.</p>
+                  )}
                 </div>
               ))}
               <button 
@@ -369,7 +548,7 @@ export default function Dashboard() {
                     <h3 className="text-xl font-bold text-slate-900 dark:text-white">Informações Pessoais</h3>
                   </div>
 
-                  <form className="space-y-6" onSubmit={handleUpdateName}>
+                  <form className="space-y-6" onSubmit={handleUpdateProfile}>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                       <div className="space-y-2">
                         <label className="text-sm font-bold text-slate-600 dark:text-slate-400">Nome de Exibição</label>
@@ -386,16 +565,48 @@ export default function Dashboard() {
                           <MailIcon className="absolute left-4 top-3.5 text-slate-400" size={18} />
                           <input 
                             type="email" 
-                            disabled
-                            value="lucas.soares@unifylibras.com"
-                            className="w-full pl-12 pr-4 py-3 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-500 rounded-xl cursor-not-allowed" 
+                            required
+                            maxLength={150}
+                            value={tempEmail}
+                            onChange={(e) => setTempEmail(e.target.value)}
+                            className="w-full rounded-xl border border-slate-200 bg-slate-50 py-3 pl-12 pr-4 text-slate-900 outline-none transition-all focus:ring-2 focus:ring-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                           />
                         </div>
                       </div>
                     </div>
-                    <button type="submit" className="flex items-center gap-2 bg-blue-600 text-white px-8 py-3 rounded-xl font-bold hover:bg-blue-700 hover:scale-[1.02] active:scale-95 transition-all shadow-lg dark:shadow-blue-900/20">
+                    <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+                      <div className="space-y-2">
+                        <label className="text-sm font-bold text-slate-600 dark:text-slate-400">Nova senha</label>
+                        <input
+                          type="password"
+                          minLength={8}
+                          maxLength={40}
+                          autoComplete="new-password"
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                          placeholder="Deixe vazio para manter a senha atual"
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 outline-none transition-all focus:ring-2 focus:ring-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <label className="text-sm font-bold text-slate-600 dark:text-slate-400">Confirmar nova senha</label>
+                        <input
+                          type="password"
+                          minLength={8}
+                          maxLength={40}
+                          autoComplete="new-password"
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          placeholder="Repita a nova senha"
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-900 outline-none transition-all focus:ring-2 focus:ring-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                    {profileError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{profileError}</p>}
+                    {profileMessage && <p role="status" className="text-sm text-green-700 dark:text-green-400">{profileMessage}</p>}
+                    <button type="submit" disabled={isSavingProfile} className="flex items-center gap-2 rounded-xl bg-blue-600 px-8 py-3 font-bold text-white shadow-lg transition-all hover:bg-blue-700 disabled:cursor-wait disabled:opacity-60 dark:shadow-blue-900/20">
                       <Save size={18} />
-                      Salvar Alterações
+                      {isSavingProfile ? 'Salvando...' : 'Salvar Alterações'}
                     </button>
                   </form>
                 </div>
@@ -467,9 +678,9 @@ export default function Dashboard() {
                     <Shield size={20} className="text-green-500" />
                     Segurança
                   </div>
-                  <button className="w-full text-left p-3 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-all text-sm font-medium text-slate-600 dark:text-slate-300">
-                    Alterar senha
-                  </button>
+                  <p className="mb-2 text-sm text-slate-500 dark:text-slate-400">
+                    Altere sua senha no formulário de informações pessoais.
+                  </p>
                   <button className="w-full text-left p-3 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-all text-sm font-medium text-slate-600 dark:text-slate-300">
                     Autenticação em 2 fatores
                   </button>

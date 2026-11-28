@@ -506,7 +506,7 @@ export default function Dashboard() {
                       <section aria-labelledby="libras-heading" className="flex min-h-48 flex-col items-start justify-between gap-5 rounded-xl border border-slate-200 bg-slate-50 p-5 dark:border-slate-700 dark:bg-slate-800/60">
                         <div>
                           <h3 id="libras-heading" className="mb-2 font-bold text-slate-900 dark:text-white">Tradução em Libras</h3>
-                          <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">Vídeo gerado localmente a partir da transcrição.</p>
+                          <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">O avatar acompanha a fala sobre o vídeo original.</p>
                         </div>
                         {librasError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{librasError}</p>}
                         {isGeneratingLibras && <div className="flex items-center gap-2 text-sm font-semibold text-blue-600 dark:text-blue-400"><Loader2 className="animate-spin" size={18} />Gerando vídeo no servidor...</div>}
